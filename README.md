@@ -11,11 +11,10 @@ Then open http://localhost:3210
 
 ## How it works (no choices for the user)
 The user only adds files: PNG, JPG/JPEG or PDF (multi-page PDFs are split into pages). Then each page goes through these steps:
-1. **Bodhan IndicOCR** reads the page. The script is detected from its output (Assamese, Bengali, Hindi and so on).
-2. **Sarvam Vision** reads the same page, told the detected language.
-3. **Sarvam-105B** (Sarvam's best LLM) judges both transcriptions and scores each 0–100 for content accuracy. Tables are flattened first, so formatting differences don't count. If both texts are identical, the judge is skipped.
-4. The better transcription is **translated to English** (sarvam-translate).
-5. The user sees the English text, with the original and the page image in tabs, and can download PDF / Word / MD / TXT / HTML.
+1. **Bodhan + Sarvam read the page at the same time** (about 3–5s).
+2. **Instant result:** the text from the engine with the better track record in the admin log (Sarvam by default) is translated to English and shown, marked "Verifying accuracy…".
+3. **Accuracy check, in the background:** both readings are aligned word by word. Only the places where they disagree go to **Sarvam-105B**, in parallel batches, and it decides which reading is right for each one. Score = how much of each engine's text survived those decisions.
+4. If the check prefers the other engine, the page **switches to the better text automatically**, then shows "Verified ✓ NN%".
 
 ## Admin panel: http://localhost:3210/admin
 Login: `ADMIN_USER` / `ADMIN_PASSWORD` from `.env.local`.
@@ -45,7 +44,7 @@ ADMIN_PASSWORD=...     # always required for /admin
 
 ## Notes
 - **Before deploying to Vercel:** its filesystem is temporary, so the admin log in `./data` would be lost. Move `lib/runs.ts` to a database or blob store first (for example Vercel Postgres or Blob).
-- Judging adds about 15–40s per page. Pages run 3 at a time.
+- The accuracy check takes 30–60s per page, but it runs in the background. Users see a result after about 3–8s.
 - Bodhan automatically retries with `max_tokens: 8192` when a large table fails with 502.
 - Images over 3.5 MB are compressed before upload, to stay under Vercel's 4.5 MB body limit.
 # BhusakhiOCR

@@ -6,7 +6,7 @@ export type PageImage = {
   height: number;
 };
 
-export type Stage = "reading" | "checking" | "done" | "error";
+export type Stage = "reading" | "translating" | "done" | "error";
 
 export type PageResult = {
   pageId: string;
@@ -14,13 +14,18 @@ export type PageResult = {
   filePage: number; // page number inside its own file (0-based)
   fileName: string;
   stage: Stage;
-  original?: string; // best transcription, in the document's script
+  startedAt?: number;
+  original?: string; // transcription shown (in the document's script)
   english?: string;
   languageName?: string;
   translationError?: string | null;
   error?: string;
+  ms?: number; // time until the user had a result
+  verify?: "pending" | "done" | "failed";
+  verifyNote?: string;
+  score?: number | null; // judge's accuracy estimate for the text shown
+  improved?: boolean; // judge swapped in the other engine's text
   runId?: string;
-  ms?: number;
 };
 
 export type Message = {

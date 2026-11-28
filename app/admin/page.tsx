@@ -24,6 +24,8 @@ type Row = {
   translationError: string | null;
   totalMs: number;
   human: string | null;
+  disagreements: number | null;
+  swapped: boolean;
 };
 
 type Stats = {
@@ -31,9 +33,9 @@ type Stats = {
   files: number;
   wins: { bodhan: number; sarvam: number; tie: number };
   avgScore: { bodhan: number | null; sarvam: number | null };
-  avgMs: { bodhan: number | null; sarvam: number | null; judge: number | null; total: number | null };
+  avgMs: { bodhan: number | null; sarvam: number | null; judge: number | null; total: number | null; userWait: number | null };
   failures: { bodhan: number; sarvam: number; translation: number };
-  judgeMethods: { llm: number; identical: number; fallback: number; single: number };
+  judgeMethods: { llm: number; identical: number; fallback: number; single: number; swapped: number };
   human: { reviewed: number; agree: number; agreement: number | null };
   languages: Record<string, number>;
 };
@@ -99,7 +101,7 @@ export default function Admin() {
           </div>
           <div className="leading-tight">
             <div className="text-[15px] font-semibold">OCR Studio · Admin</div>
-            <div className="text-[11px] text-muted">Engine accuracy log · judged by Sarvam-105B</div>
+            <div className="text-[11px] text-muted">Engine accuracy log · disagreements judged by Sarvam-105B</div>
           </div>
           <div className="ml-auto flex items-center gap-2">
             <Link href="/" className="flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs text-muted hover:bg-soft hover:text-ink">
@@ -140,9 +142,9 @@ export default function Admin() {
                     <span style={{ color: SARVAM }}>{s.avgScore.sarvam ?? "—"}</span>
                   </span>
                 }
-                sub={`Bodhan vs Sarvam · ${s.judgeMethods.llm} judged by LLM · ${s.judgeMethods.identical} identical`}
+                sub={`Bodhan vs Sarvam · ${s.judgeMethods.llm} judged · ${s.judgeMethods.identical} identical · ${s.judgeMethods.swapped} swapped after check`}
               />
-              <Tile label="Average time per page" value={<span className="flex items-baseline gap-3"><span style={{ color: BODHAN }}>{sec(s.avgMs.bodhan)}</span><span className="text-base text-muted">vs</span><span style={{ color: SARVAM }}>{sec(s.avgMs.sarvam)}</span></span>} sub={`Judge + translation ${sec(s.avgMs.judge)} · end-to-end ${sec(s.avgMs.total)}`} />
+              <Tile label="Average time per page" value={<span className="flex items-baseline gap-3"><span style={{ color: BODHAN }}>{sec(s.avgMs.bodhan)}</span><span className="text-base text-muted">vs</span><span style={{ color: SARVAM }}>{sec(s.avgMs.sarvam)}</span></span>} sub={`User waits ${sec(s.avgMs.userWait)} · accuracy check ${sec(s.avgMs.judge)} (background)`} />
               <Tile
                 label="Judge agreement with humans"
                 value={s.human.agreement == null ? "—" : `${s.human.agreement}%`}
@@ -204,9 +206,10 @@ export default function Admin() {
                       <th className="px-3 py-2 font-medium">Lang</th>
                       <th className="px-3 py-2 font-medium">Bodhan</th>
                       <th className="px-3 py-2 font-medium">Sarvam</th>
+                      <th className="px-3 py-2 font-medium">Diffs</th>
                       <th className="px-3 py-2 font-medium">Winner</th>
                       <th className="px-3 py-2 font-medium">Human</th>
-                      <th className="px-3 py-2 text-right font-medium">Time</th>
+                      <th className="px-3 py-2 text-right font-medium">Check time</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -226,9 +229,11 @@ export default function Admin() {
                         <td className="px-3 py-2 text-xs">{LANG_NAMES[r.language] ?? r.language}</td>
                         <td className="px-3 py-2"><Score v={r.scoreBodhan} err={r.bodhanError} color={BODHAN} ms={r.bodhanMs} /></td>
                         <td className="px-3 py-2"><Score v={r.scoreSarvam} err={r.sarvamError} color={SARVAM} ms={r.sarvamMs} /></td>
+                        <td className="px-3 py-2 text-xs tabular-nums">{r.disagreements ?? "—"}</td>
                         <td className="px-3 py-2">
                           {r.tie ? <TieBadge /> : <Badge who={r.winner} />}
-                          {r.method !== "llm" && <div className="mt-0.5 text-[10px] text-muted">{r.method === "fallback" ? "heuristic" : r.method === "identical" ? "identical text" : "only one ran"}</div>}
+                          {r.swapped && <div className="mt-0.5 text-[10px] text-muted">swapped after check</div>}
+                          {!["llm", "diff"].includes(r.method) && <div className="mt-0.5 text-[10px] text-muted">{r.method === "fallback" ? "heuristic" : r.method === "failed" ? "judge failed" : r.method === "identical" ? "identical text" : "only one ran"}</div>}
                         </td>
                         <td className="px-3 py-2 text-xs">
                           {r.human ? (
@@ -242,7 +247,7 @@ export default function Admin() {
                     ))}
                     {rows.length === 0 && (
                       <tr>
-                        <td colSpan={8} className="px-3 py-10 text-center text-sm text-muted">No pages match this filter.</td>
+                        <td colSpan={9} className="px-3 py-10 text-center text-sm text-muted">No pages match this filter.</td>
                       </tr>
                     )}
                   </tbody>
@@ -389,6 +394,50 @@ function Detail({ id, onClose, onChanged }: { id: string; onClose: () => void; o
                 </div>
               </div>
             </div>
+
+            {run.judge.hunks && run.judge.hunks.length > 0 && (
+              <div className="mb-4 rounded-xl border border-line bg-panel">
+                <div className="flex items-center gap-3 border-b border-line px-3 py-2 text-xs text-muted">
+                  <span className="font-medium text-ink">Where the engines disagree ({run.judge.hunks.length})</span>
+                  {run.draft && (
+                    <span>
+                      User first saw <b>{run.draft.engine}</b>
+                      {run.draft.changedAfterJudge ? ", then it was swapped after the check" : ", and it was kept"}
+                    </span>
+                  )}
+                </div>
+                <div className="max-h-[320px] overflow-auto scroll-thin">
+                  <table className="w-full text-[13px]">
+                    <thead>
+                      <tr className="text-left text-[11px] uppercase tracking-wide text-muted">
+                        <th className="w-8 px-3 py-1.5 font-medium">#</th>
+                        <th className="px-3 py-1.5 font-medium">Context</th>
+                        <th className="px-3 py-1.5 font-medium" style={{ color: BODHAN }}>Bodhan read</th>
+                        <th className="px-3 py-1.5 font-medium" style={{ color: SARVAM }}>Sarvam read</th>
+                        <th className="px-3 py-1.5 font-medium">Judge</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {run.judge.hunks.map((h, i) => {
+                        const pick = (who: "bodhan" | "sarvam") =>
+                          h.verdict === who ? "bg-accent-soft font-medium" : h.verdict === "none" || (h.verdict !== "same" && h.verdict !== "unknown") ? "line-through decoration-danger/60 text-muted" : "";
+                        return (
+                          <tr key={i} className="border-t border-line/60 align-top">
+                            <td className="px-3 py-1.5 text-muted">{i + 1}</td>
+                            <td className="max-w-[260px] px-3 py-1.5 text-xs text-muted">…{h.before} ▢ {h.after}…</td>
+                            <td className={`px-3 py-1.5 ${pick("bodhan")}`}>{h.bodhan || <i className="text-muted">(missing)</i>}</td>
+                            <td className={`px-3 py-1.5 ${pick("sarvam")}`}>{h.sarvam || <i className="text-muted">(missing)</i>}</td>
+                            <td className="px-3 py-1.5 text-xs">
+                              {h.verdict === "bodhan" || h.verdict === "sarvam" ? <Badge who={h.verdict} /> : <span className="text-muted">{h.verdict === "none" ? "both wrong" : h.verdict}</span>}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            )}
 
             <div className="grid gap-4 xl:grid-cols-[minmax(0,0.9fr)_minmax(0,1fr)_minmax(0,1fr)]">
               <div className="rounded-xl border border-line bg-panel p-2">

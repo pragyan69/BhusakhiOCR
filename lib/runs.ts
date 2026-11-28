@@ -22,7 +22,10 @@ export type Run = {
   sarvam: EngineResult;
   judge: {
     model: string;
-    method: "llm" | "identical" | "only-one-succeeded" | "fallback";
+    // diff = word-level disagreements judged by the LLM; identical = no disagreements;
+    // only-one-succeeded = one engine failed; failed = judge error (draft engine kept)
+    // (llm / fallback = older whole-page judge, kept for old records)
+    method: "diff" | "identical" | "only-one-succeeded" | "failed" | "llm" | "fallback";
     tie?: boolean;
     scoreBodhan: number | null;
     scoreSarvam: number | null;
@@ -30,10 +33,15 @@ export type Run = {
     reason: string;
     issuesBodhan?: string;
     issuesSarvam?: string;
+    hunks?: { before: string; bodhan: string; sarvam: string; after: string; verdict: string }[];
+    counts?: Record<string, number>;
     ms: number;
   };
+  // what the user saw first, before the judge finished
+  draft?: { engine: "bodhan" | "sarvam"; changedAfterJudge: boolean };
   translation: { text: string | null; ms: number; error: string | null; skipped: boolean };
   totalMs: number;
+  userWaitMs?: number; // OCR + draft translation: how long until the user saw a result
   human?: { winner: "bodhan" | "sarvam" | "both-bad"; note?: string; at: string };
 };
 
@@ -82,4 +90,19 @@ export async function readImage(id: string) {
   } catch {
     return null;
   }
+}
+
+// Engine with the better judged track record; the user's first (draft) result comes from it.
+export async function preferredEngine(): Promise<"bodhan" | "sarvam"> {
+  const runs = await listRuns();
+  let b = 0;
+  let s = 0;
+  for (const r of runs) {
+    if (r.judge.tie || !["diff", "llm"].includes(r.judge.method)) continue;
+    // a human verdict overrides the judge
+    const w = r.human && r.human.winner !== "both-bad" ? r.human.winner : r.judge.winner;
+    if (w === "bodhan") b++;
+    else s++;
+  }
+  return b > s ? "bodhan" : "sarvam";
 }

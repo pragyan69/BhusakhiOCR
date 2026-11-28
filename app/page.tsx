@@ -92,21 +92,48 @@ export default function Home() {
   async function runPage(chatId: string, msgId: string, r: PageResult, page: PageImage, myRun: number) {
     const t0 = now();
     const cancelled = () => runId.current !== myRun;
+    const patch = (p: Partial<PageResult>) => patchPage(chatId, msgId, r.pageId, p);
+    patch({ startedAt: t0 });
     try {
       const file = files.current.get(page.id) ?? (await dataUrlToFile(page.dataUrl, page.name));
-      const out = await processPage(file, page, r.filePage ?? r.pageIndex, r.fileName, (stage) => !cancelled() && patchPage(chatId, msgId, r.pageId, { stage }), cancelled);
-      if (cancelled()) return;
-      patchPage(chatId, msgId, r.pageId, {
-        stage: "done",
-        original: out.text,
-        english: out.english ?? undefined,
-        languageName: out.languageName,
-        translationError: out.translationError,
-        runId: out.id,
-        ms: now() - t0,
-      });
+      await processPage(
+        file,
+        page,
+        r.filePage ?? r.pageIndex,
+        r.fileName,
+        {
+          stage: (stage) => !cancelled() && patch({ stage }),
+          draft: (d) =>
+            patch({
+              stage: "done",
+              original: d.text,
+              english: d.english ?? undefined,
+              languageName: d.languageName,
+              translationError: d.translationError,
+              ms: now() - t0,
+              verify: "pending",
+            }),
+          verified: (v) =>
+            patch({
+              verify: "done",
+              runId: v.id,
+              score: v.score,
+              verifyNote:
+                v.method === "identical"
+                  ? "Both engines read exactly the same words."
+                  : v.method === "only-one-succeeded"
+                    ? "Only one engine could read this page."
+                    : v.method === "failed"
+                      ? "The accuracy check could not finish."
+                      : "Cross-checked against a second OCR engine.",
+              ...(v.changed ? { improved: true, original: v.text, english: v.english ?? undefined, translationError: v.translationError } : {}),
+            }),
+          verifyFailed: (e) => patch({ verify: "failed", verifyNote: e }),
+        },
+        cancelled
+      );
     } catch (e) {
-      if (!cancelled()) patchPage(chatId, msgId, r.pageId, { stage: "error", error: (e as Error).message });
+      if (!cancelled()) patch({ stage: "error", error: (e as Error).message });
     }
   }
 
@@ -175,7 +202,7 @@ export default function Home() {
       ...c,
       messages: c.messages.map((m) => ({
         ...m,
-        pages: m.pages?.map((p) => (p.stage === "reading" || p.stage === "checking" ? { ...p, stage: "error", error: "Stopped." } : p)),
+        pages: m.pages?.map((p) => (p.stage === "reading" || p.stage === "translating" ? { ...p, stage: "error", error: "Stopped." } : p)),
       })),
     }));
   }
@@ -184,7 +211,7 @@ export default function Home() {
     if (!activeId || !active) return;
     const page = active.messages.flatMap((m) => m.images ?? []).find((p) => p.id === r.pageId);
     if (!page) return;
-    patchPage(activeId, msg.id, r.pageId, { stage: "reading", error: undefined });
+    patchPage(activeId, msg.id, r.pageId, { stage: "reading", error: undefined, verify: undefined, improved: false });
     runPage(activeId, msg.id, r, page, runId.current);
   }
 
@@ -276,7 +303,7 @@ export default function Home() {
                 m.role === "user" ? (
                   <UserBubble key={m.id} m={m} onOpen={setLightbox} />
                 ) : (
-                  <div key={m.id} className="mx-auto max-w-3xl">
+                  <div key={m.id} className="mx-auto max-w-5xl">
                     <div className="mb-3 flex items-center gap-2 text-sm text-muted">
                       <span className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-ink">
                         <ScanText size={13} />
@@ -284,12 +311,17 @@ export default function Home() {
                       {(() => {
                         const ps = m.pages ?? [];
                         const done = ps.filter((p) => p.stage === "done").length;
-                        return done === ps.length ? `Done · ${ps.length} page${ps.length > 1 ? "s" : ""}` : `Working on ${ps.length - done} of ${ps.length} page${ps.length > 1 ? "s" : ""}…`;
+                        const verified = ps.filter((p) => p.verify === "done").length;
+                        const n = `${ps.length} page${ps.length > 1 ? "s" : ""}`;
+                        if (done < ps.length) return `Working on ${n}… ${done} ready`;
+                        if (verified < ps.length) return `${n} ready · cross-checking accuracy (${verified}/${ps.length})`;
+                        return `${n} ready · all verified`;
                       })()}
                     </div>
-                    <div className="space-y-4">
+                    <div className="space-y-5">
                       {(m.pages ?? []).map((r) => (
                         <PageCard
+                          onZoom={setLightbox}
                           key={r.pageId}
                           r={r}
                           page={allPages(active).find((p) => p.id === r.pageId)}
@@ -382,7 +414,7 @@ function EmptyState({ onPick }: { onPick: () => void }) {
 function UserBubble({ m, onOpen }: { m: Message; onOpen: (src: string) => void }) {
   const imgs = m.images ?? [];
   return (
-    <div className="mx-auto flex max-w-3xl flex-col items-end gap-2">
+    <div className="mx-auto flex max-w-5xl flex-col items-end gap-2">
       <div className="flex max-w-[85%] flex-wrap justify-end gap-2">
         {imgs.slice(0, 8).map((p) => (
           <button key={p.id} onClick={() => onOpen(p.dataUrl)} className="overflow-hidden rounded-2xl border border-line bg-panel">
